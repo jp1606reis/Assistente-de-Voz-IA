@@ -1,5 +1,6 @@
 // Chave reservada: usada só se a variável YOUTUBE_API_KEY da Vercel não existir.
 // Mantenha o repositório PRIVADO enquanto a chave estiver aqui.
+YOUTUBE_API_KEY="AIzaSyAvaAuuw3PCmpw9sVVSrqEXD51qQwFdcxI"
 const CHAVE_RESERVA = 'AIzaSyAvaAuuw3PCmpw9sVVSrqEXD51qQwFdcxI';
 
 export default async function handler(req, res) {
