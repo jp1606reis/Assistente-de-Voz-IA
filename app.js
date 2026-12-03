@@ -1,11 +1,10 @@
-
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const dec = s => { const t = document.createElement('textarea'); t.innerHTML = s || ''; return t.value; };
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?;:…"“”]/g, '').replace(/\s+/g, ' ').trim();
 
 let screen = 'home', R = [], i = 0, pl = null, ready = false, want = null, playing = null, pending = null;
 let dict = false, dictBase = '', dictInterimLen = 0, dictHistory = [];
-let mic = false, rec = null, stream = null, ctx = null, an = null, lv = 0, tts = false, retryDelay = 180;
+let mic = false, rec = null, stream = null, ctx = null, an = null, lv = 0, tts = false, retryDelay = 180, speakingPulse = 0;
 let list = []; try { list = JSON.parse(localStorage.getItem('lista') || '[]'); } catch {}
 
 const TIPS = {
@@ -112,7 +111,6 @@ function stop() {
   if (ready) try { pl.stopVideo(); } catch {}
   playing = null;
 }
-
 
 async function search(q) {
   q = q.trim();
@@ -810,6 +808,7 @@ async function act(k, q, tg) {
     case 'dictate_start':
       show('notes');
       setDict(true);
+      if (!mic) micOn();
       status('Ditado fluido ligado. Fale normalmente ou diga “Parar ditado”.', 'ok', false, true);
       break;
     case 'dictate_stop':
@@ -863,8 +862,6 @@ async function act(k, q, tg) {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-/* Medidor de voz: só no computador. No celular, abrir o microfone duas vezes
-   (getUserMedia + reconhecimento de voz) faz o Chrome travar o reconhecimento. */
 async function getStream() {
   if (stream) return stream;
   stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
@@ -879,13 +876,14 @@ async function getStream() {
 function stopStream() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
-  if (ctx) ctx.close();
+  if (ctx) ctx.close().catch(() => {});
   ctx = null;
   an = null;
 }
 
 function micFail(msg) {
   mic = false;
+  speakingPulse = 0;
   if (rec) { rec.onend = null; try { rec.abort(); } catch {} rec = null; }
   stopStream();
   ui();
@@ -894,21 +892,23 @@ function micFail(msg) {
 
 function micOn() {
   if (mic) return;
-  if (!window.isSecureContext || !navigator.mediaDevices) {
-    return status('O microfone só funciona em HTTPS. Abra o endereço com https://', 'err');
+  if (!window.isSecureContext) {
+    return status('O microfone só funciona em HTTPS ou localhost.', 'err');
+  }
+  if (!SR && !navigator.mediaDevices) {
+    return status('Este navegador não suporta reconhecimento de voz. Use Google Chrome ou Microsoft Edge.', 'err');
   }
   mic = true;
   ui();
   if (SR) {
-    startRecognition();                          // precisa rodar direto no toque do usuário
-    if (!MOBILE) getStream().catch(() => {});    // só para o medidor de voz
+    startRecognition();
   } else {
     startFallback();
   }
 }
 
 function startRecognition() {
-  status('Microfone ligado. Pode falar.', 'ok');
+  status('Iniciando microfone…', 'busy');
   if (rec) {
     rec.onend = null;
     try { rec.abort(); } catch {}
@@ -916,19 +916,26 @@ function startRecognition() {
 
   rec = new SR();
   rec.lang = 'pt-BR';
-  rec.continuous = !MOBILE;      // no Android o modo contínuo repete o texto
+  rec.continuous = !MOBILE;
   rec.interimResults = true;
   rec.maxAlternatives = 3;
 
   rec.onstart = () => {
     retryDelay = 180;
-    if ($('#st').dataset.kind === 'err' || $('#st').dataset.kind === 'busy') {
-      status(dict ? 'Ditado fluido ligado. Pode falar.' : 'Microfone ligado. Pode falar.', 'ok');
-    }
+    status(dict ? 'Ditado fluido ligado. Pode falar.' : 'Microfone ligado. Pode falar.', 'ok');
+  };
+
+  rec.onsoundstart = () => {
+    speakingPulse = 0.75;
+  };
+
+  rec.onsoundend = () => {
+    speakingPulse = 0.15;
   };
 
   rec.onresult = e => {
     retryDelay = 180;
+    speakingPulse = 0.9;
     if ($('#st').dataset.kind === 'err' || $('#st').dataset.kind === 'busy') {
       status(dict ? 'Ditado fluido ligado. Pode falar.' : 'Microfone ligado. Pode falar.', 'ok');
     }
@@ -937,6 +944,7 @@ function startRecognition() {
     for (let k = e.resultIndex; k < e.results.length; k++) {
       const res = e.results[k];
       if (res.isFinal) {
+        speakingPulse = 0.2;
         const alts = [...res].map(a => a.transcript.trim()).filter(Boolean);
         const best = dict ? alts[0] : (alts.find(t => matchLocal(t)) || alts[0]);
         if (best) handle(best);
@@ -952,15 +960,25 @@ function startRecognition() {
   };
 
   rec.onend = () => {
-    if (mic && rec) setTimeout(() => { try { rec && mic && rec.start(); } catch {} }, retryDelay);
+    speakingPulse = 0;
+    if (mic && rec) {
+      setTimeout(() => {
+        try {
+          if (mic && rec) rec.start();
+        } catch {
+          micFail('O microfone foi pausado pelo navegador. Clique em “Ligar microfone” para retomar.');
+        }
+      }, retryDelay);
+    }
   };
 
   rec.onerror = e => {
+    speakingPulse = 0;
     if (e.error === 'no-speech' || e.error === 'aborted') return;
     if (/not-allowed|service-not-allowed/.test(e.error)) {
-      micFail('Microfone bloqueado. Toque no cadeado ao lado do endereço, permita o microfone e tente de novo.');
+      micFail('Microfone bloqueado. Clique no cadeado ao lado do endereço, permita o microfone e tente de novo.');
     } else if (e.error === 'audio-capture') {
-      micFail('Não encontrei um microfone disponível (ou outro app está usando). Feche outros apps de áudio e tente de novo.');
+      micFail('Nenhum microfone encontrado ou outro aplicativo está usando o áudio.');
     } else if (e.error === 'language-not-supported') {
       micFail('Este navegador não reconhece português do Brasil por voz.');
     } else if (e.error === 'network') {
@@ -975,7 +993,7 @@ function startRecognition() {
   try {
     rec.start();
   } catch (err) {
-    micFail('Não consegui iniciar o microfone: ' + err.message);
+    micFail('Clique no botão “Ligar microfone” para ativar a voz.');
   }
 }
 
@@ -985,12 +1003,13 @@ async function startFallback() {
   } catch {
     return micFail('Permita o microfone no navegador e clique em “Ligar microfone”.');
   }
-  status('Microfone ligado. Pode falar (reconhecimento pelo servidor).', 'ok');
+  status('Microfone ligado. Pode falar.', 'ok');
   fallback();
 }
 
 function micOff() {
   mic = false;
+  speakingPulse = 0;
   ui();
   if (rec) {
     rec.onend = null;
@@ -1039,12 +1058,18 @@ const cv = $('#wave'), g = cv.getContext('2d');
   if (d) an.getByteFrequencyData(d);
   g.clearRect(0, 0, w, h);
   g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(mic ? '--acc' : '--line');
+  const now = performance.now() / 180;
   for (let k = 0; k < n; k++) {
-    const v = d ? d[k] / 255 : 0;
+    let v = d ? d[k] / 255 : 0;
+    if (!d && mic) {
+      const base = speakingPulse > 0 ? speakingPulse : 0.12;
+      v = base * (0.45 + 0.55 * Math.abs(Math.sin(now + k * 0.6)));
+    }
     sum += v;
     const bh = Math.max(3, v * h);
     g.fillRect(k * bw + 2, (h - bh) / 2, bw - 4, bh);
   }
+  speakingPulse *= 0.94;
   lv += (sum / n - lv) * .2;
   $('.dock').style.setProperty('--lv', lv.toFixed(3));
   requestAnimationFrame(frame);
@@ -1124,4 +1149,4 @@ saveList();
 ui();
 tips();
 count();
-if (!MOBILE) micOn();
+status('Clique em “Ligar microfone” (ou aperte M) para falar.');
