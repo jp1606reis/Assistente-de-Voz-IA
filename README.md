@@ -19,3 +19,7 @@ As chaves ficam só no servidor, nunca no navegador.
 3. Framework Preset: **Other**. Deixe Build Command, Output Directory e Install Command vazios.
 4. Settings > Environment Variables: `GEMINI_API_KEY` e `YOUTUBE_API_KEY` (Production, Preview e Development).
 5. Deploy (ou Redeploy, se as variáveis foram criadas depois).
+
+## Diagnóstico
+Abra `https://SEU-SITE.vercel.app/api/health`. Deve mostrar `"YOUTUBE_API_KEY": true` e `"GEMINI_API_KEY": true`.
+Se algum estiver `false`, a variável não foi cadastrada (ou falta Redeploy depois de cadastrar).
